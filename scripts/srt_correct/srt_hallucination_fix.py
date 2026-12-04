@@ -418,7 +418,8 @@ def main():
               file=sys.stderr)
         anomalies = anomalies[:_cap]
 
-    for ai, anomaly in enumerate(anomalies):
+    # 先截斷再由後往前修復，避免條數變動使前面異常的原始 indices 錯位。
+    for ai, anomaly in enumerate(reversed(anomalies)):
         print(f"\n修復 {ai+1}/{len(anomalies)}: {ms_to_ts(anomaly['start_ms'])} → {ms_to_ts(anomaly['end_ms'])}",
               file=sys.stderr)
 
