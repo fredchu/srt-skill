@@ -1,5 +1,5 @@
 #!/bin/bash
-# ASR 幻覺 fallback：用 Whisper large-v3 重跑 Breeze 無法修復的幻覺段
+# ASR 幻覺 fallback：本機優先 Cohere Transcribe 2，環境不可用時退回 Whisper large-v3
 # 用法：hallucination_fallback.sh <SRT檔> <影片或音檔> <起始時間> <結束時間> [可選提示詞]
 #
 # ASR 引擎：預設本地 mlx；設 SRT_ASR_ENGINE=runpod 走雲端 RTX 4090，SRT_ASR_ENGINE=vast 走 Vast.ai。
@@ -12,8 +12,9 @@
 #   差的是本地整段沒吐出來，不是兩邊認得的字不同。
 # 範例：hallucination_fallback.sh final.srt video.mp4 00:55:33 00:56:07
 #
-# 流程：截取音檔 → Whisper large-v3 重跑 → 時間偏移 → patch 回 SRT
-# 注意：一定用 whisper-large-v3-mlx，不要用 turbo
+# 流程：截取音檔 → ASR 重跑 → 時間偏移 → patch 回 SRT
+# 本機 Cohere：SRT_COHERE_PYTHON 指向獨立 venv 的 Python，SRT_COHERE_MODEL 指向模型目錄。
+# Whisper 退路一定用 whisper-large-v3-mlx，不要用 turbo
 
 set -euo pipefail
 
@@ -38,6 +39,16 @@ WORK_DIR="$(dirname "$SRT_FILE")"
 FIX_WAV="${WORK_DIR}/_fix_segment.wav"
 FIX_SRT="${WORK_DIR}/_fix_segment.srt"
 
+if [ "${ASR_ENGINE_IS_CLOUD}" = false ]; then
+  # Local lifecycle only: failed inference/conversion/patching must not leave
+  # this round's intermediate files or patch Simplified Chinese into the source.
+  trap 'rm -f "$FIX_WAV" "$FIX_SRT" "${FIX_SRT}.tw"' EXIT
+  if ! command -v opencc >/dev/null 2>&1 || ! opencc -c s2twp </dev/null >/dev/null; then
+    echo "ERROR: 本機 fallback 需要可用的 OpenCC（s2twp），尚未執行模型推論。" >&2
+    exit 1
+  fi
+fi
+
 # 1. 截取幻覺段音檔（前後各留 2 秒 buffer）
 echo "截取音檔：${HALL_START} ~ ${HALL_END}"
 ffmpeg -y -i "$MEDIA_FILE" \
@@ -45,8 +56,8 @@ ffmpeg -y -i "$MEDIA_FILE" \
   -ar 16000 -ac 1 \
   "$FIX_WAV" 2>/dev/null
 
-# 2. Whisper large-v3 重跑
-echo "Whisper large-v3 重跑..."
+# 2. 本機優先 Cohere；Whisper large-v3 為本機退路與雲端引擎
+echo "ASR fallback 重跑..."
 WHISPER_ARGS=(
   --model mlx-community/whisper-large-v3-mlx
   --language zh
@@ -108,12 +119,37 @@ if [ "${ASR_ENGINE_IS_CLOUD}" = true ]; then
     cp "$CLOUD_FIX_JSON" "${WORK_DIR}/_fix_segment.cloud.json"
   fi
 else
-  mlx_whisper "${WHISPER_ARGS[@]}" "$FIX_WAV"
+  # Only the explicitly configured isolated interpreter imports mlx-audio.
+  # Never install/upgrade packages or resolve a model through system/conda Python.
+  COHERE_OK=false
+  if [ -n "${SRT_COHERE_PYTHON:-}" ] && [ -n "${SRT_COHERE_MODEL:-}" ]; then
+    if [ -x "$SRT_COHERE_PYTHON" ] && [ -d "$SRT_COHERE_MODEL" ]; then
+      echo "Cohere Transcribe 2 重跑（不支援提示詞）..."
+      rm -f "$FIX_SRT"
+      if "$SRT_COHERE_PYTHON" "$SCRIPT_DIR/cohere_fallback.py" "$SRT_COHERE_MODEL" "$FIX_WAV" "$FIX_SRT" && [ -f "$FIX_SRT" ]; then
+        COHERE_OK=true
+      else
+        echo "Cohere 環境或推論失敗，自動退回 mlx Whisper large-v3。" >&2
+      fi
+    else
+      echo "Cohere Python/模型路徑不可用，自動退回 mlx Whisper large-v3。" >&2
+    fi
+  else
+    echo "未設定 Cohere 獨立環境（SRT_COHERE_PYTHON、SRT_COHERE_MODEL），自動退回 mlx Whisper large-v3。" >&2
+  fi
+  if [ "$COHERE_OK" != true ]; then
+    rm -f "$FIX_SRT"
+    mlx_whisper "${WHISPER_ARGS[@]}" "$FIX_WAV"
+  fi
+  # Match subtitle.sh: Taiwan Traditional Chinese, including idiomatic terms.
+  # Conversion failure must not patch the original SRT with Simplified Chinese.
+  opencc -i "$FIX_SRT" -o "${FIX_SRT}.tw" -c s2twp
+  mv "${FIX_SRT}.tw" "$FIX_SRT"
 fi
 
 # 3. 檢查結果是否仍為幻覺
 if ! [ -f "$FIX_SRT" ]; then
-  echo "ERROR: Whisper 未產出 SRT"
+  echo "ERROR: ASR 未產出 SRT"
   rm -f "$FIX_WAV"
   exit 1
 fi
@@ -164,7 +200,7 @@ for b in fix_blocks:
         new_entries.append((secs_to_tc(abs_start), secs_to_tc(abs_end), text))
 
 if not new_entries:
-    print(f'WARNING: Whisper 結果仍全為幻覺（{still_hallucinating} 條），該段可能真的是靜音/音樂，跳過')
+    print(f'WARNING: ASR 結果為空或仍全為幻覺（{still_hallucinating} 條），該段可能真的是靜音/音樂，跳過')
     sys.exit(0)
 
 # 讀取最終 SRT，替換幻覺條目

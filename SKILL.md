@@ -404,7 +404,14 @@ python3 "${CORRECT_DIR}/srt_hallucination_fix.py" "<ASR 產出的 SRT>" "${VIDEO
 
 **從腳本輸出記下每個「已修復」區段的起止時間**——這些 Breeze 自動修復區與 Whisper fallback 區同屬 ASR 補丁區，完成後回報要逐段列出提醒用戶人工抽查（見「完成後回報」）。
 
-**Fallback：換 Whisper large-v3 重跑**。檢查 srt_hallucination_fix.py 的輸出，如果有「多次重試仍失敗」的 WARNING，不要跳過 — 用 `scripts/hallucination_fallback.sh` 自動改用 Whisper large-v3 重跑。Breeze 對特定段落會反覆產生相同幻覺，換模型通常能解決。
+**Fallback：本機優先 Cohere Transcribe 2**。檢查 srt_hallucination_fix.py 的輸出，如果有「多次重試仍失敗」的 WARNING，不要跳過 — 用 `scripts/hallucination_fallback.sh` 換模型重跑。本機 `mlx` 路線以環境變數設定獨立環境：
+
+```bash
+export SRT_COHERE_PYTHON="/path/to/cohere-venv/bin/python"
+export SRT_COHERE_MODEL="/path/to/cohere-transcribe-2.0-8bit"
+```
+
+需在**獨立 venv** 安裝支援 Cohere Transcribe 2 的 mlx-audio（目前需 GitHub 版），並事先下載 `mlx-community/cohere-transcribe-2.0-8bit` 模型到指定目錄。不要升級既有 system/conda 的 mlx-audio。未設定、路徑錯誤、缺模型權重、import 或推論失敗時會說明原因並自動退回本機 mlx Whisper large-v3。Cohere 不支援 initial prompt；提示詞僅供 Whisper 退路使用。`runpod|vast|cloud` 繼續用雲端 faster-whisper large-v3，不讀取 Cohere 設定。本機兩種模型輸出均經 OpenCC `s2twp` 轉繁中（需 `opencc` CLI）。
 
 對每個 WARNING 跳過的幻覺段：
 1. 從 SRT 定位幻覺條目的起止時間軸（前後各留 2 秒 buffer）
@@ -417,7 +424,7 @@ SKILL_DIR="$(dirname "$(readlink -f "$0")")"  # 或直接用 skill 路徑
   "<SRT檔路徑>" "<影片或音檔路徑>" "<起始時間>" "<結束時間>" "<initial prompt>"
 ```
 
-腳本會自動完成：截取音檔 → Whisper large-v3 重跑 → 時間偏移 → patch 回 SRT → 清理暫存。如果 Whisper 結果仍為幻覺，會印 WARNING 跳過（該段可能真的是靜音/音樂）。
+腳本會自動完成：截取音檔 → ASR 重跑 → 時間偏移 → patch 回 SRT → 清理暫存。Cohere 逐字時間會先合成有標點的句段，保留對齊漏掉的原文，局部大小寫／空白失配不會退化成整段大長條。短詞只在鄰近間隔不超過 800ms 且合併後不超過 8 秒時併句，否則最多向音訊／分段邊界內借 300ms；無法保留完整內容與有效時間時明確退回 Whisper，不靜默丟字。本機會先檢查 OpenCC 可用性，失敗不跑模型；失敗也會清理本輪暫存。補回後仍沿用排序、clamp 重疊並刪除過短條目的既有規則。如果結果為空或仍全是重複幻覺，會印 WARNING 跳過（該段可能真的是靜音/音樂）。
 
 **每次 fallback 補丁都要記下起止時間區間**，pipeline 完成後回報時列出並提醒用戶人工抽查（見「完成後回報」）。補丁區是獨立 ASR 跑分＋偏移計算＋邊界縫合，時間軸漂移與邊界重複只有人工看片抓得到（2026-07-17 技術分析-6月-03 27:19-27:53 實例：段級時間戳整體提早 2.5-4 秒、尾端與 Breeze 殘留重複，自動驗證全數通過仍漏接）。
 

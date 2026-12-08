@@ -83,6 +83,9 @@ def _mock_cloud_env(tmp: Path) -> dict[str, str]:
     env.update(
         {
             "SRT_ASR_ENGINE": "runpod",
+            # Local Cohere configuration must never affect a cloud request.
+            "SRT_COHERE_PYTHON": "/nonexistent/cohere-python",
+            "SRT_COHERE_MODEL": "/nonexistent/cohere-model",
             "RUNPOD_API_KEY": "test-token",
             "SSH_PRIVATE_KEY": str(ssh_key),
             "SSH_PUBLIC_KEY_PATH": str(ssh_pub),
@@ -118,6 +121,7 @@ def test_runpod_branch_calls_cloud_largev3_with_fix_basename_and_inherits_env(tm
     assert proc.returncode == 0, proc.stderr
     combined = proc.stdout + proc.stderr
     assert "budget cap: 0.123 USD" in combined
+    assert "Cohere" not in combined
 
     evidence_match = re.search(r"RunPod evidence dir: (.+)", combined)
     assert evidence_match, combined

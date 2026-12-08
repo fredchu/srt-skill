@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- `hallucination_fallback.sh` 本機 `mlx` 路線優先 Cohere Transcribe 2：透過 `SRT_COHERE_PYTHON`、`SRT_COHERE_MODEL` 指定獨立 Python 與模型目錄，不變更 system/conda 環境。未設定、壞環境、缺模型、import 或推論失敗自動說明並退回 mlx Whisper large-v3；`runpod|vast|cloud` 維持 faster-whisper large-v3。
+- Cohere 對齊的逐字時間先合成句段，保留標點與對齊漏字，處理局部大小寫／空白失配與非單調 word end。短詞只在合理間隔內合併或於音訊邊界內小幅延長，無法保留全文與有效時間時明確退回 Whisper，不靜默丟字或跨長靜音延長字幕。
+- 本機 fallback 推論前先檢查 OpenCC `s2twp` 可用性，轉換失敗不改原 SRT，並清理本輪暫存；輸出繁體並沿用補回後單調、不重疊的 clamp 規則。Cohere 不吃提示詞，initial prompt 僅供 Whisper 退路使用。
+
 ## 1.18.0 - 2026-12-04
 
 ### 新增
